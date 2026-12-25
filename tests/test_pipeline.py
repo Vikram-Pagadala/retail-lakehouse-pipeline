@@ -1,0 +1,67 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from pipeline import generate_demo, ingest, report, write_changes
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name)
+        self.db = self.path / "retail.db"
+        generate_demo(self.path)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_incremental_retry_and_correction(self):
+        first = self.path / "batch1.csv"
+        second = self.path / "batch2.csv"
+        self.assertEqual(ingest(self.db, first), {"inserted": 3, "watermark": 3})
+        self.assertEqual(ingest(self.db, second), {"inserted": 2, "watermark": 5})
+        expected = report(self.db)
+        self.assertEqual(sum(r["orders"] for r in expected), 4)
+        self.assertEqual(sum(r["revenue_cents"] for r in expected), 10800)
+        self.assertFalse(any(r["order_date"] == "2026-01-01" and r["category"] == "books" for r in expected))
+        self.assertEqual(ingest(self.db, second), {"inserted": 0, "watermark": 5})
+        self.assertEqual(ingest(self.db, first), {"inserted": 0, "watermark": 5})
+        self.assertEqual(report(self.db), expected)
+
+    def test_malformed_batch_leaves_checkpoint_and_gold_unchanged(self):
+        ingest(self.db, self.path / "batch1.csv")
+        before = report(self.db)
+        bad = self.path / "bad.csv"
+        write_changes(bad, [(4, "R001", "2026-01-02", "home", 1, 1200),
+                            (5, "R004", "not-a-date", "books", 4, 900)])
+        with self.assertRaises(ValueError):
+            ingest(self.db, bad)
+        self.assertEqual(report(self.db), before)
+        self.assertEqual(ingest(self.db, self.path / "batch2.csv")["inserted"], 2)
+
+    def test_mutated_replay_rejected(self):
+        ingest(self.db, self.path / "batch1.csv")
+        bad = self.path / "bad.csv"
+        write_changes(bad, [(1, "R001", "2026-01-01", "books", 2, 999)])
+        with self.assertRaisesRegex(ValueError, "late or modified"):
+            ingest(self.db, bad)
+
+    def test_database_write_failure_rolls_back_every_layer(self):
+        ingest(self.db, self.path / "batch1.csv")
+        before = report(self.db)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("CREATE TRIGGER break_gold BEFORE INSERT ON gold BEGIN SELECT RAISE(ABORT,'test failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            ingest(self.db, self.path / "batch2.csv")
+        self.assertEqual(report(self.db), before)
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM bronze").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT watermark FROM checkpoint").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM silver").fetchone()[0], 3)
+            conn.execute("DROP TRIGGER break_gold")
+        self.assertEqual(ingest(self.db, self.path / "batch2.csv"), {"inserted": 2, "watermark": 5})
+
+
+if __name__ == "__main__":
+    unittest.main()
