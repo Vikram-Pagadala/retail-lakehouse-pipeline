@@ -31,6 +31,37 @@ python -m unittest discover -s tests -v
 
 The first ingestion inserts three events and advances the checkpoint to 3. The second inserts two events and advances it to 5; replaying the second batch inserts zero events. The resulting gold table summarizes four current orders. Monetary values are stored as integer cents to avoid floating-point rounding.
 
+## Replay and recovery
+
+All four scenarios below use synthetic CSV inputs on a local SQLite database:
+
+1. **First ingest (`batch1.csv`):**
+   ```bash
+   python pipeline.py ingest --db demo/retail.db --source demo/batch1.csv
+   ```
+   Expected result: `{"inserted": 3, "watermark": 3}` — inserts `change_id` `1..3` into `bronze`, updates `silver` and `gold`, and commits `watermark = 3` in one transaction.
+
+2. **Exact replay (`batch1.csv` again):**
+   ```bash
+   python pipeline.py ingest --db demo/retail.db --source demo/batch1.csv
+   ```
+   Expected result: `{"inserted": 0, "watermark": 3}` — every row matches `bronze` verbatim, so the retry is idempotent with zero duplicate writes.
+
+3. **Changed replay (`change_id = 1` with modified fields):**
+   ```bash
+   python pipeline.py ingest --db demo/retail.db --source bad_mutated.csv
+   ```
+   Expected error: `ValueError` mentioning `late or modified` — rejected before mutating `bronze`, `silver`, `gold`, or `checkpoint`.
+
+4. **Unseen late ID (e.g., `1, 2, 5` committed, then `change_id = 3` arrives):**
+   ```bash
+   python pipeline.py ingest --db demo/retail.db --source late_unseen.csv
+   ```
+   Expected error: `ValueError` mentioning `late or modified` — any unseen `change_id <= watermark` is rejected to preserve monotonic sequence ordering.
+
+**Transaction rollback and why deleting `checkpoint` is unsafe:**
+Every `ingest` wraps `bronze`, `silver`, `gold`, and `checkpoint` inside a single `BEGIN IMMEDIATE` SQLite transaction. If any write fails mid-batch, SQLite rolls back all four tables together so you can fix the input and safely re-run `ingest`. Never delete or reset the `checkpoint` row manually to force reprocessing: `bronze` is append-only and `silver`/`gold` already reflect committed events, so resetting `watermark` without rebuilding from `bronze` breaks idempotency guarantees and risks inconsistent state.
+
 ## Data contract
 
 The feed contains one row per order version:
