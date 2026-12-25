@@ -1,2 +1,64 @@
-# retail-lakehouse-pipeline
-Incremental retail ETL with bronze/silver/gold layers, transactional checkpoints, data quality and reproducible SQLite examples.
+# Retail Lakehouse Pipeline
+
+An incremental, three-layer retail data pipeline with a runnable local implementation. Learn how immutable change events, upserts, transactional checkpoints, and analytics modeling fit together without needing a cloud subscription or external dataset.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["Synthetic CSV change feed"] --> B["Bronze · immutable events"]
+    B --> C["Silver · current order state"]
+    C --> D["Gold · daily category metrics"]
+    B --- E["Watermark · last committed change_id"]
+    C --- E
+    D --- E
+```
+
+All layers and the watermark are updated within one SQLite transaction. This is a local demonstration of medallion design concepts, not a deployment on Microsoft Fabric.
+
+## Quick start
+
+Requires Python 3.10+; no third-party packages or credentials are needed.
+
+```bash
+python pipeline.py generate --output demo
+python pipeline.py ingest --db demo/retail.db --source demo/batch1.csv
+python pipeline.py ingest --db demo/retail.db --source demo/batch2.csv
+python pipeline.py ingest --db demo/retail.db --source demo/batch2.csv
+python pipeline.py report --db demo/retail.db
+python -m unittest discover -s tests -v
+```
+
+The first ingestion inserts three events and advances the checkpoint to 3. The second inserts two events and advances it to 5; replaying the second batch inserts zero events. The resulting gold table summarizes four current orders. Monetary values are stored as integer cents to avoid floating-point rounding.
+
+## Data contract
+
+The feed contains one row per order version:
+
+| Field | Meaning |
+|---|---|
+| change_id | Positive immutable source sequence, unique globally |
+| order_id | Stable business key |
+| order_date | ISO calendar date (YYYY-MM-DD) |
+| category | Nonempty category |
+| quantity | Positive whole number |
+| unit_price_cents | Nonnegative integer cents |
+
+New batches must arrive in source sequence order with no late changes below an existing checkpoint. Rows may be unordered inside a batch. Exact retries are safe; changed or previously unseen older IDs are rejected. Invalid input is rejected before database writes, rather than silently dropped. An updated order version replaces the previous silver row and gold is recomputed, so corrections moving an order to another date or category do not leave stale aggregates.
+
+## Design choices and limitations
+
+- Bronze retains every accepted order version; silver keeps latest state.
+- Gold aggregates current order counts, units, and integer-cent revenue by date and category.
+- The watermark is based on a monotonic source sequence, not a business timestamp.
+- SQLite serializes writers through `BEGIN IMMEDIATE`; checkpoint writes share the data transaction. A failed transaction can be retried.
+- Demo-only simplifications: CSV snapshots fit memory, gold is fully rebuilt per new batch, and no deletes/tombstones, distributed execution, or orchestrator are implemented. At production scale, use a durable log offset, partition-targeted merges, transactional storage, replay procedures, and monitoring.
+- The supplied datasets are generated synthetic records; no proprietary or personal data is used.
+
+Tests cover incremental ingestion, retries, correction handling, malformed input, mutated replay rejection, and failure rollback.
+
+## Contributing
+
+Fork the repository and follow [CONTRIBUTING.md](CONTRIBUTING.md). Ideas: support tombstone events, introduce a gold partition refresh strategy, or add a richer schema validator.
+
+Licensed under [MIT](LICENSE).
