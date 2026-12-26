@@ -62,6 +62,43 @@ class PipelineTests(unittest.TestCase):
             conn.execute("DROP TRIGGER break_gold")
         self.assertEqual(ingest(self.db, self.path / "batch2.csv"), {"inserted": 2, "watermark": 5})
 
+    def test_unseen_late_change_id_rejected_without_side_effects(self):
+        from contextlib import closing
+
+        gap_batch = self.path / "gap.csv"
+        write_changes(
+            gap_batch,
+            [
+                (1, "R001", "2026-01-01", "books", 1, 1000),
+                (2, "R002", "2026-01-01", "home", 1, 2000),
+                (5, "R003", "2026-01-02", "books", 1, 1500),
+            ],
+        )
+        self.assertEqual(ingest(self.db, gap_batch), {"inserted": 3, "watermark": 5})
+        before_report = report(self.db)
+        with closing(sqlite3.connect(self.db)) as conn:
+            before_state = (
+                conn.execute("SELECT * FROM bronze ORDER BY change_id").fetchall(),
+                conn.execute("SELECT * FROM silver ORDER BY order_id").fetchall(),
+                conn.execute("SELECT * FROM gold ORDER BY order_date, category").fetchall(),
+                conn.execute("SELECT watermark FROM checkpoint").fetchone()[0],
+            )
+
+        late_unseen = self.path / "late_unseen.csv"
+        write_changes(late_unseen, [(3, "R004", "2026-01-01", "toys", 1, 500)])
+        with self.assertRaisesRegex(ValueError, "late or modified"):
+            ingest(self.db, late_unseen)
+
+        self.assertEqual(report(self.db), before_report)
+        with closing(sqlite3.connect(self.db)) as conn:
+            after_state = (
+                conn.execute("SELECT * FROM bronze ORDER BY change_id").fetchall(),
+                conn.execute("SELECT * FROM silver ORDER BY order_id").fetchall(),
+                conn.execute("SELECT * FROM gold ORDER BY order_date, category").fetchall(),
+                conn.execute("SELECT watermark FROM checkpoint").fetchone()[0],
+            )
+        self.assertEqual(after_state, before_state)
+
 
 if __name__ == "__main__":
     unittest.main()
