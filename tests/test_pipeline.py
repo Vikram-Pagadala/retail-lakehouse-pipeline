@@ -77,10 +77,10 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(ingest(self.db, gap_batch), {"inserted": 3, "watermark": 5})
         before_report = report(self.db)
         with closing(sqlite3.connect(self.db)) as conn:
-            before_counts = (
-                conn.execute("SELECT COUNT(*) FROM bronze").fetchone()[0],
-                conn.execute("SELECT COUNT(*) FROM silver").fetchone()[0],
-                conn.execute("SELECT COUNT(*) FROM gold").fetchone()[0],
+            before_state = (
+                conn.execute("SELECT * FROM bronze ORDER BY change_id").fetchall(),
+                conn.execute("SELECT * FROM silver ORDER BY order_id").fetchall(),
+                conn.execute("SELECT * FROM gold ORDER BY order_date, category").fetchall(),
                 conn.execute("SELECT watermark FROM checkpoint").fetchone()[0],
             )
 
@@ -91,13 +91,13 @@ class PipelineTests(unittest.TestCase):
 
         self.assertEqual(report(self.db), before_report)
         with closing(sqlite3.connect(self.db)) as conn:
-            after_counts = (
-                conn.execute("SELECT COUNT(*) FROM bronze").fetchone()[0],
-                conn.execute("SELECT COUNT(*) FROM silver").fetchone()[0],
-                conn.execute("SELECT COUNT(*) FROM gold").fetchone()[0],
+            after_state = (
+                conn.execute("SELECT * FROM bronze ORDER BY change_id").fetchall(),
+                conn.execute("SELECT * FROM silver ORDER BY order_id").fetchall(),
+                conn.execute("SELECT * FROM gold ORDER BY order_date, category").fetchall(),
                 conn.execute("SELECT watermark FROM checkpoint").fetchone()[0],
             )
-        self.assertEqual(after_counts, before_counts)
+        self.assertEqual(after_state, before_state)
 
 
 if __name__ == "__main__":
