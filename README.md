@@ -33,10 +33,11 @@ The first ingestion inserts three events and advances the checkpoint to 3. The s
 
 ## Replay and recovery
 
-All four scenarios below use synthetic CSV inputs on a local SQLite database:
+All four scenarios below are self-contained and runnable from a fresh clone using synthetic CSV inputs:
 
 1. **First ingest (`batch1.csv`):**
    ```bash
+   python pipeline.py generate --output demo
    python pipeline.py ingest --db demo/retail.db --source demo/batch1.csv
    ```
    Expected result: `{"inserted": 3, "watermark": 3}` — inserts `change_id` `1..3` into `bronze`, updates `silver` and `gold`, and commits `watermark = 3` in one transaction.
@@ -49,15 +50,18 @@ All four scenarios below use synthetic CSV inputs on a local SQLite database:
 
 3. **Changed replay (`change_id = 1` with modified fields):**
    ```bash
-   python pipeline.py ingest --db demo/retail.db --source bad_mutated.csv
+   python -c "from pathlib import Path; from pipeline import write_changes; write_changes(Path('demo/bad_mutated.csv'), [(1, 'R001', '2026-01-01', 'books', 2, 999)])"
+   python pipeline.py ingest --db demo/retail.db --source demo/bad_mutated.csv
    ```
-   Expected error: `ValueError` mentioning `late or modified` — rejected before mutating `bronze`, `silver`, `gold`, or `checkpoint`.
+   Expected CLI error (exit code `1`): `Error: late or modified change_id 1; replay immutable source changes only` — rejected before mutating `bronze`, `silver`, `gold`, or `checkpoint`.
 
-4. **Unseen late ID (e.g., `1, 2, 5` committed, then `change_id = 3` arrives):**
+4. **Unseen late ID (`1, 2, 5` committed in a fresh DB, then `change_id = 3` arrives):**
    ```bash
-   python pipeline.py ingest --db demo/retail.db --source late_unseen.csv
+   python -c "from pathlib import Path; from pipeline import write_changes; write_changes(Path('demo/gap.csv'), [(1, 'R001', '2026-01-01', 'books', 1, 1000), (2, 'R002', '2026-01-01', 'home', 1, 2000), (5, 'R003', '2026-01-02', 'books', 1, 1500)]); write_changes(Path('demo/late_unseen.csv'), [(3, 'R004', '2026-01-01', 'toys', 1, 500)])"
+   python pipeline.py ingest --db demo/gap_retail.db --source demo/gap.csv
+   python pipeline.py ingest --db demo/gap_retail.db --source demo/late_unseen.csv
    ```
-   Expected error: `ValueError` mentioning `late or modified` — any unseen `change_id <= watermark` is rejected to preserve monotonic sequence ordering.
+   Expected CLI error (exit code `1`): `Error: late or modified change_id 3; replay immutable source changes only` — any unseen `change_id <= watermark` is rejected to preserve monotonic sequence ordering.
 
 **Transaction rollback and why deleting `checkpoint` is unsafe:**
 Every `ingest` wraps `bronze`, `silver`, `gold`, and `checkpoint` inside a single `BEGIN IMMEDIATE` SQLite transaction. If any write fails mid-batch, SQLite rolls back all four tables together so you can fix the input and safely re-run `ingest`. Never delete or reset the `checkpoint` row manually to force reprocessing: `bronze` is append-only and `silver`/`gold` already reflect committed events, so resetting `watermark` without rebuilding from `bronze` breaks idempotency guarantees and risks inconsistent state.
