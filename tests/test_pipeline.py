@@ -29,6 +29,36 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(ingest(self.db, first), {"inserted": 0, "watermark": 5})
         self.assertEqual(report(self.db), expected)
 
+    def test_report_filters_and_boundaries(self):
+        ingest(self.db, self.path / "batch1.csv")
+        rows = report(self.db)
+        self.assertEqual([(r["order_date"], r["category"]) for r in rows], [
+            ("2026-01-01", "books"), ("2026-01-01", "home"), ("2026-01-02", "books"),
+        ])
+        self.assertEqual(report(self.db, start="2026-01-02"), rows[2:])
+        self.assertEqual(report(self.db, end="2026-01-02"), rows[:2])
+        self.assertEqual(report(self.db, category="books"), [rows[0], rows[2]])
+        self.assertEqual(
+            report(self.db, start="2026-01-01", end="2026-01-02", category="books"), rows[:1]
+        )
+        self.assertEqual(report(self.db, start="2026-01-02", end="2026-01-02"), [])
+        self.assertEqual(report(self.db, category="Books"), [])
+
+    def test_report_category_is_literal(self):
+        category = "Kids' books, 50%_off"
+        path = self.path / "categories.csv"
+        write_changes(path, [(1, "A", "2026-01-01", category, 1, 100),
+                             (2, "B", "2026-01-01", "Kids' books, 50Xoff", 1, 200)])
+        ingest(self.db, path)
+        self.assertEqual([r["revenue_cents"] for r in report(self.db, category=category)], [100])
+
+    def test_report_rejects_invalid_ranges_before_opening_database(self):
+        for filters in ({"start": "2026-02-29"}, {"end": "20260103"},
+                        {"start": "2026-01-02", "end": "2026-01-01"}):
+            with self.subTest(filters=filters), self.assertRaises(ValueError):
+                report(self.db, **filters)
+        self.assertFalse(self.db.exists())
+
     def test_malformed_batch_leaves_checkpoint_and_gold_unchanged(self):
         ingest(self.db, self.path / "batch1.csv")
         before = report(self.db)

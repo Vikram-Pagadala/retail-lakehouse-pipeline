@@ -31,6 +31,18 @@ python -m unittest discover -s tests -v
 
 The first ingestion inserts three events and advances the checkpoint to 3. The second inserts two events and advances it to 5; replaying the second batch inserts zero events. The resulting gold table summarizes four current orders. Monetary values are stored as integer cents to avoid floating-point rounding.
 
+## Filter a report
+
+```bash
+python pipeline.py report --db demo/retail.db --start 2026-01-02 --end 2026-01-03 --category books
+```
+
+This returns the January 2 books row (2 orders, 5 units, 4700 cents).
+Each option is independent. `--start` is inclusive and `--end` is exclusive;
+use `YYYY-MM-DD` for both. Equal dates return `[]`, and a reversed range is an
+error. `--category` matches the exact, case-sensitive name. Without filters the
+report still lists all rows in date and category order.
+
 ## Replay and recovery
 
 All four scenarios below are self-contained and runnable from a fresh clone using synthetic CSV inputs:

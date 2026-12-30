@@ -114,11 +114,36 @@ def generate_demo(output: Path) -> None:
     ])
 
 
-def report(db: Path) -> list[dict]:
+def report(db: Path, *, start: str | None = None, end: str | None = None,
+           category: str | None = None) -> list[dict]:
+    """Return daily totals for [start, end), optionally restricted to one category."""
+    for flag, value in (("--start", start), ("--end", end)):
+        if value is not None:
+            try:
+                parsed = date.fromisoformat(value)
+            except ValueError:
+                raise ValueError(f"{flag} must be a valid date in YYYY-MM-DD format") from None
+            if parsed.isoformat() != value:
+                raise ValueError(f"{flag} must use YYYY-MM-DD")
+    if start is not None and end is not None and start > end:
+        raise ValueError("--start must not be later than --end")
+
+    filters = []
+    params = []
+    for clause, value in (("order_date >= ?", start), ("order_date < ?", end),
+                          ("category = ?", category)):
+        if value is not None:
+            filters.append(clause)
+            params.append(value)
+    query = "SELECT * FROM gold"
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += " ORDER BY order_date,category"
+
     conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
     try:
-        return [dict(row) for row in conn.execute("SELECT * FROM gold ORDER BY order_date,category")]
+        return [dict(row) for row in conn.execute(query, params)]
     finally:
         conn.close()
 
@@ -133,6 +158,9 @@ def main() -> None:
     i.add_argument("--source", type=Path, required=True)
     r = sub.add_parser("report", help="print gold rows as JSON")
     r.add_argument("--db", type=Path, required=True)
+    r.add_argument("--start", help="include orders on or after this date (YYYY-MM-DD)")
+    r.add_argument("--end", help="include orders before this date (YYYY-MM-DD)")
+    r.add_argument("--category", help="match the category exactly")
     args = parser.parse_args()
     try:
         if args.command == "generate":
@@ -140,7 +168,8 @@ def main() -> None:
         elif args.command == "ingest":
             print(json.dumps(ingest(args.db, args.source), indent=2))
         else:
-            print(json.dumps(report(args.db), indent=2))
+            rows = report(args.db, start=args.start, end=args.end, category=args.category)
+            print(json.dumps(rows, indent=2))
     except (OSError, sqlite3.Error, ValueError) as exc:
         parser.exit(1, f"Error: {exc}\n")
 
